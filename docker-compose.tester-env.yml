@@ -1,0 +1,62 @@
+services:
+  webserver:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${IMAGE_NAME}
+    depends_on:
+      db:
+        condition: service_healthy
+      broker:
+        condition: service_started
+    ports:
+      - "${HOST_PORT}:8000"
+    environment:
+      PAPERLESS_REDIS: redis://broker:6379
+      PAPERLESS_DBENGINE: postgresql
+      PAPERLESS_DBHOST: db
+      PAPERLESS_DBPORT: "5432"
+      PAPERLESS_DBNAME: paperless
+      PAPERLESS_DBUSER: paperless
+      PAPERLESS_DBPASS: paperless
+      PAPERLESS_ADMIN_USER: "${PAPERLESS_ADMIN_USER:-admin}"
+      PAPERLESS_ADMIN_PASSWORD: "${PAPERLESS_ADMIN_PASSWORD:-TesterEnv123!}"
+      PAPERLESS_ADMIN_MAIL: "${PAPERLESS_ADMIN_MAIL:-admin@tester-env.local}"
+      PAPERLESS_SECRET_KEY: "${PAPERLESS_SECRET_KEY:-tester-env-insecure-secret-key-0123456789abcdef}"
+      PAPERLESS_OCR_MODE: skip
+    volumes:
+      - paperless-data:/usr/src/paperless/data
+      - paperless-media:/usr/src/paperless/media
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "-S", "-L", "--max-time", "2", "http://localhost:8000"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 120s
+  broker:
+    image: docker.io/valkey/valkey:9-alpine
+    volumes:
+      - paperless-redis:/data
+  db:
+    image: docker.io/library/postgres:18
+    environment:
+      POSTGRES_DB: paperless
+      POSTGRES_USER: paperless
+      POSTGRES_PASSWORD: paperless
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paperless"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    volumes:
+      - paperless-pgdata:/var/lib/postgresql
+
+volumes:
+  paperless-data:
+    name: paperless-ngx-data${RUN_SUFFIX}
+  paperless-media:
+    name: paperless-ngx-media${RUN_SUFFIX}
+  paperless-redis:
+    name: paperless-ngx-redis${RUN_SUFFIX}
+  paperless-pgdata:
+    name: paperless-ngx-pgdata${RUN_SUFFIX}

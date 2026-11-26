@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# tester-env CLI for paperless-ngx (editable-source Compose deploy).
+# Fork-owned tooling on branch tester-env-baseline; all paths are relative
+# to this script so it works from a clean checkout of the fork alone.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+IMAGE_NAME="${IMAGE_TAG:-tester-env-paperless-ngx:dev}"
+RUN_ID="${RUN_ID:-}"
+RUN_SUFFIX="${RUN_ID:+-${RUN_ID}}"
+HOST_PORT="${PORT:-8000}"
+PROJECT="tester-env-paperless-ngx${RUN_SUFFIX}"
+COMPOSE=(docker compose -p "$PROJECT" -f "$SCRIPT_DIR/docker-compose.tester-env.yml")
+
+export IMAGE_NAME HOST_PORT RUN_SUFFIX
+
+ADMIN_USER="${PAPERLESS_ADMIN_USER:-admin}"
+ADMIN_PASSWORD="${PAPERLESS_ADMIN_PASSWORD:-TesterEnv123!}"
+
+usage() {
+  printf 'Usage: %s [--port PORT] [--run-id ID] {deploy|seed|verify|reset|stop|status|logs|url|help}\n' "$0"
+  printf '  deploy  Build editable source image, start broker+db+webserver, wait for login page\n'
+  printf '  seed    Seed deterministic demo data (correspondents, types, tags, 8 docs, saved view)\n'
+  printf '  verify  Assert login page + API + deterministic seed counts\n'
+  printf '  reset   Compose down -v (removes containers + named volumes, keeps image)\n'
+  printf '  stop    Stop containers (preserves data)\n'
+  printf '  status  Show service state + URL\n'
+  printf '  logs    Tail service logs\n'
+  printf '  url     Print the local URL\n'
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --port) HOST_PORT="$2"; export HOST_PORT; shift 2 ;;
+    --run-id) RUN_ID="$2"; RUN_SUFFIX="-$2"; PROJECT="tester-env-paperless-ngx$RUN_SUFFIX"; COMPOSE=(docker compose -p "$PROJECT" -f "$SCRIPT_DIR/docker-compose.tester-env.yml"); export RUN_SUFFIX; shift 2 ;;
+    *) break ;;
+  esac
+done
+
+wait_ready() {
+  for _ in $(seq 1 90); do
+    if curl -fsS "http://localhost:${HOST_PORT}/" >/dev/null 2>&1; then return 0; fi
+    sleep 5
+  done
+  return 1
+}
+
+case "${1:-help}" in
+  deploy)
+    printf '==> Building editable source image %s\n' "$IMAGE_NAME"
+    PAPERLESS_ADMIN_USER="$ADMIN_USER" PAPERLESS_ADMIN_PASSWORD="$ADMIN_PASSWORD" "${COMPOSE[@]}" up --build -d
+    printf '==> Waiting for http://localhost:%s/ (up to ~8 min first boot: migrate + superuser)\n' "$HOST_PORT"
+    if ! wait_ready; then
+      printf '==> ERROR: app did not become ready; last logs:\n' >&2
+      "${COMPOSE[@]}" logs --tail=100 >&2 || true
+      exit 1
+    fi
+    printf '==> Ready: http://localhost:%s/ (%s / %s)\n' "$HOST_PORT" "$ADMIN_USER" "$ADMIN_PASSWORD"
+    ;;
+  seed)
+    PAPERLESS_ADMIN_USER="$ADMIN_USER" PAPERLESS_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+      python3 "$SCRIPT_DIR/tester-env-seed.py" --port "$HOST_PORT"
+    ;;
+  verify)
+    PAPERLESS_ADMIN_USER="$ADMIN_USER" PAPERLESS_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+      python3 "$SCRIPT_DIR/tester-env-verify.py" --port "$HOST_PORT"
+    ;;
+  reset)
+    "${COMPOSE[@]}" down -v
+    printf '==> Reset complete (containers + volumes removed; image kept)\n'
+    ;;
+  stop)
+    "${COMPOSE[@]}" stop
+    printf '==> Stopped (data preserved; use reset for a clean slate)\n'
+    ;;
+  status)
+    "${COMPOSE[@]}" ps
+    printf '==> URL: http://localhost:%s/\n' "$HOST_PORT"
+    ;;
+  logs)
+    "${COMPOSE[@]}" logs --tail=200 "${@:2}"
+    ;;
+  url)
+    printf 'http://localhost:%s/\n' "$HOST_PORT"
+    ;;
+  help) usage ;;
+  *) usage; exit 2 ;;
+esac
